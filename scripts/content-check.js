@@ -5,7 +5,6 @@ import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import diff from 'diff';
 
 const SITE_URL = process.env.SITE_URL;
 const DISCORD_WEBHOOK = process.env.DISCORD_WEBHOOK;
@@ -51,6 +50,27 @@ function computeHash(content) {
   return createHash('sha256').update(content).digest('hex').slice(0, 16);
 }
 
+function simpleDiff(oldText, newText) {
+  const oldWords = oldText.split(/\s+/);
+  const newWords = newText.split(/\s+/);
+  const changes = [];
+  let i = 0, j = 0;
+  while (i < oldWords.length || j < newWords.length) {
+    if (i < oldWords.length && j < newWords.length && oldWords[i] === newWords[j]) {
+      i++; j++;
+    } else if (j < newWords.length && (i >= oldWords.length || !oldWords.slice(i).includes(newWords[j]))) {
+      changes.push(`+${newWords[j]}`);
+      j++;
+    } else if (i < oldWords.length) {
+      changes.push(`-${oldWords[i]}`);
+      i++;
+    } else {
+      break;
+    }
+  }
+  return changes.slice(0, 20).join('\n');
+}
+
 async function checkPage(url, pageName) {
   const baselineFile = path.join(BASELINES_DIR, `${pageName}.json`);
   let baseline = null;
@@ -77,19 +97,13 @@ async function checkPage(url, pageName) {
   if (baseline) {
     if (baseline.hash !== hash) {
       result.changed = true;
-      const textDiff = diff.diffWords(baseline.textContent, textContent);
-      result.diff = textDiff
-        .filter(part => part.added || part.removed)
-        .map(part => `${part.added ? '+' : '-'}${part.value}`)
-        .slice(0, 20)
-        .join('\n');
+      result.diff = simpleDiff(baseline.textContent, textContent);
     }
   } else {
-    result.changed = true; // First run
+    result.changed = true;
     result.diff = 'Initial baseline created';
   }
   
-  // Save new baseline
   fs.writeFileSync(baselineFile, JSON.stringify({
     hash,
     textContent,
@@ -179,7 +193,6 @@ function formatDiscordEmbed(results) {
       inline: false
     });
     
-    // Show first diff
     const firstDiff = changedPages.find(p => p.diff);
     if (firstDiff) {
       fields.push({

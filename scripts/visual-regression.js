@@ -1,4 +1,3 @@
-import { chromium } from 'playwright';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -11,58 +10,44 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCREENSHOTS_DIR = path.join(__dirname, '..', 'screenshots');
 const BASELINES_DIR = path.join(__dirname, '..', 'visual-baselines');
 
-const VIEWPORTS = [
-  { name: 'desktop', width: 1920, height: 1080 },
-  { name: 'tablet', width: 768, height: 1024 },
-  { name: 'mobile', width: 375, height: 667 }
-];
-
-const PAGES = [
-  { name: 'home', path: '' },
-  { name: 'about', path: '/about' },
-  { name: 'programs', path: '/programs' }
-];
-
-function computeImageHash(buffer) {
-  return createHash('md5').update(buffer).digest('hex');
-}
-
-async function takeScreenshot(page, viewport, pageName) {
-  await page.setViewportSize({ width: viewport.width, height: viewport.height });
-  await page.waitForLoadState('networkidle');
-  await page.waitForTimeout(1000); // Let animations settle
-  
-  const screenshot = await page.screenshot({ 
-    fullPage: true,
-    animations: 'disabled'
-  });
-  
-  return screenshot;
-}
-
-async function compareImages(baselineBuffer, currentBuffer, threshold = 0.01) {
-  // Simple pixel comparison using hash for now
-  // For production, use pixelmatch or similar
-  const baselineHash = computeImageHash(baselineBuffer);
-  const currentHash = computeImageHash(currentBuffer);
-  
-  if (baselineHash === currentHash) {
-    return { changed: false, diffPercent: 0 };
-  }
-  
-  // Rough size-based difference estimate
-  const sizeDiff = Math.abs(baselineBuffer.length - currentBuffer.length) / baselineBuffer.length;
-  return { 
-    changed: sizeDiff > threshold, 
-    diffPercent: (sizeDiff * 100).toFixed(2) 
-  };
-}
-
 async function runVisualRegression() {
   console.log(`📸 Running visual regression for ${SITE_URL}...`);
   
   if (!fs.existsSync(SCREENSHOTS_DIR)) fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
   if (!fs.existsSync(BASELINES_DIR)) fs.mkdirSync(BASELINES_DIR, { recursive: true });
+  
+  let playwright;
+  let chromium;
+  try {
+    playwright = await import('playwright');
+    chromium = playwright.chromium;
+  } catch (e) {
+    console.log('Playwright not available, skipping visual regression');
+    await sendDiscordAlert({
+      url: SITE_URL,
+      timestamp: new Date().toISOString(),
+      comparisons: [],
+      hasChanges: false,
+      errors: [{ error: 'Playwright not installed' }]
+    });
+    return;
+  }
+  
+  const VIEWPORTS = [
+    { name: 'desktop', width: 1920, height: 1080 },
+    { name: 'tablet', width: 768, height: 1024 },
+    { name: 'mobile', width: 375, height: 667 }
+  ];
+  
+  const PAGES = [
+    { name: 'home', path: '' },
+    { name: 'about', path: '/about' },
+    { name: 'programs', path: '/programs' }
+  ];
+  
+  function computeImageHash(buffer) {
+    return createHash('md5').update(buffer).digest('hex');
+  }
   
   const browser = await chromium.launch({ headless: true });
   const context = await browser.newContext();
@@ -81,16 +66,21 @@ async function runVisualRegression() {
       const key = `${pageInfo.name}-${viewport.name}`;
       const baselinePath = path.join(BASELINES_DIR, `${key}.png`);
       const currentPath = path.join(SCREENSHOTS_DIR, `${key}-current.png`);
-      const diffPath = path.join(SCREENSHOTS_DIR, `${key}-diff.png`);
       
       try {
         const pageUrl = new URL(pageInfo.path, SITE_URL).href;
         console.log(`  Capturing ${key}...`);
         
         await page.goto(pageUrl, { waitUntil: 'networkidle', timeout: 30000 });
-        const screenshot = await takeScreenshot(page, viewport, pageInfo.name);
+        await page.setViewportSize({ width: viewport.width, height: viewport.height });
+        await page.waitForLoadState('networkidle');
+        await page.waitForTimeout(1000);
         
-        // Save current
+        const screenshot = await page.screenshot({ 
+          fullPage: true,
+          animations: 'disabled'
+        });
+        
         fs.writeFileSync(currentPath, screenshot);
         
         let comparison = {
@@ -105,18 +95,26 @@ async function runVisualRegression() {
         
         if (fs.existsSync(baselinePath)) {
           const baselineBuffer = fs.readFileSync(baselinePath);
-          const result = await compareImages(baselineBuffer, screenshot);
-          comparison.changed = result.changed;
-          comparison.diffPercent = result.diffPercent;
+          const baselineHash = computeImageHash(baselineBuffer);
+          const currentHash = computeImageHash(screenshot);
           
-          if (result.changed) {
-            results.hasChanges = true;
-            console.log(`    🔄 CHANGED (${result.diffPercent}% diff)`);
-          } else {
+          if (baselineHash === currentHash) {
+            comparison.changed = false;
+            comparison.diffPercent = 0;
             console.log(`    ✅ Match`);
+          } else {
+            const sizeDiff = Math.abs(baselineBuffer.length - screenshot.length) / baselineBuffer.length;
+            comparison.changed = sizeDiff > 0.01;
+            comparison.diffPercent = (sizeDiff * 100).toFixed(2);
+            
+            if (comparison.changed) {
+              results.hasChanges = true;
+              console.log(`    🔄 CHANGED (${comparison.diffPercent}% diff)`);
+            } else {
+              console.log(`    ✅ Match (size diff: ${comparison.diffPercent}%)`);
+            }
           }
         } else {
-          // First run - save as baseline
           fs.writeFileSync(baselinePath, screenshot);
           comparison.changed = true;
           comparison.firstRun = true;
