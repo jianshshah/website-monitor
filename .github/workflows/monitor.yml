@@ -34,6 +34,34 @@ jobs:
           SITE_URL: ${{ env.SITE_URL }}
           DISCORD_WEBHOOK: ${{ env.DISCORD_WEBHOOK }}
 
+  performance-check:
+    name: Performance (Lighthouse CI)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use Node.js 20
+        run: |
+          source ~/.nvm/nvm.sh
+          nvm install 20
+          nvm use 20
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Run Lighthouse CI
+        run: npx lhci autorun --config=lighthouserc.json
+        env:
+          LHCI_GITHUB_APP_TOKEN: ${{ secrets.LHCI_GITHUB_APP_TOKEN }}
+
+      - name: Check budgets & notify
+        if: always()
+        run: node scripts/performance-check.js
+        env:
+          SITE_URL: ${{ env.SITE_URL }}
+          DISCORD_WEBHOOK: ${{ env.DISCORD_WEBHOOK }}
+
   content-check:
     name: Content Change Detection
     runs-on: ubuntu-latest
@@ -64,6 +92,39 @@ jobs:
           git add -A baselines/
           git diff --staged --quiet || git commit -m "chore: update content baselines" && git push
 
+  visual-regression:
+    name: Visual Regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use Node.js 20
+        run: |
+          source ~/.nvm/nvm.sh
+          nvm install 20
+          nvm use 20
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run visual regression
+        run: node scripts/visual-regression.js
+        env:
+          SITE_URL: ${{ env.SITE_URL }}
+          DISCORD_WEBHOOK: ${{ env.DISCORD_WEBHOOK }}
+
+      - name: Upload screenshots on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-regression-screenshots
+          path: screenshots/
+          retention-days: 7
+
   seo-check:
     name: SEO & Technical Audit
     runs-on: ubuntu-latest
@@ -89,7 +150,7 @@ jobs:
   notify-summary:
     name: Send Summary
     runs-on: ubuntu-latest
-    needs: [uptime-check, content-check, seo-check]
+    needs: [uptime-check, performance-check, content-check, visual-regression, seo-check]
     if: always()
     timeout-minutes: 5
     steps:
@@ -107,5 +168,7 @@ jobs:
           SITE_URL: ${{ env.SITE_URL }}
           DISCORD_WEBHOOK: ${{ env.DISCORD_WEBHOOK }}
           UPTIME_RESULT: ${{ needs.uptime-check.result }}
+          PERF_RESULT: ${{ needs.performance-check.result }}
           CONTENT_RESULT: ${{ needs.content-check.result }}
+          VISUAL_RESULT: ${{ needs.visual-regression.result }}
           SEO_RESULT: ${{ needs.seo-check.result }}
